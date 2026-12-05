@@ -8,11 +8,14 @@ extension AppDelegate {
         guard let reply = sendToAgent(command) else {
             busy = false
             present(String(format: strings.notRunning, describe))
+            // Snap the switch back to what the daemon actually holds.
+            refresh()
             return
         }
         if let error = reply["error"] as? String {
             busy = false
             present(error)
+            refresh()
             return
         }
         // Clear the flag first: refresh() skips while a command is in flight.
@@ -28,15 +31,10 @@ extension AppDelegate {
         alert.runModal()
     }
 
-    @objc func lightStateChanged() {
-        // Setting the segment programmatically is not an editing gesture.
+    /// The switch is set from `status`, so a click means one command.
+    @objc func lightsChanged() {
         guard !busy else { return }
-        let text = strings
-        switch lightStateControl.selectedSegment {
-        case 0: run("auto", describe: text.actionScheduled)
-        case 1: run("on", describe: text.actionOn)
-        case 2: run("off", describe: text.actionOff)
-        default: return
-        }
+        let on = lightsSwitch.state == .on
+        run(on ? "on" : "off", describe: on ? strings.actionOn : strings.actionOff)
     }
 }

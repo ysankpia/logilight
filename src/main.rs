@@ -1,4 +1,4 @@
-//! `logilight` — scheduled lighting control for Logitech HID++ mice on macOS.
+//! `logilight` — a lighting switch for Logitech HID++ mice on macOS.
 //!
 //! The tool talks to the mouse over Logitech's HID++ protocol using the same
 //! device layer as OpenLogi (`openlogi-hid`), so it can drive the `0x8070`
@@ -10,7 +10,6 @@ mod control;
 mod daemon;
 mod device;
 mod launchd;
-mod schedule;
 mod state;
 mod util;
 
@@ -20,6 +19,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use crate::config::Config;
+use crate::state::State;
 use crate::util::now_local;
 
 /// Scheduled lighting control for Logitech mice.
@@ -36,9 +36,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Run the scheduler in the foreground.
+    /// Run the daemon in the foreground.
     Daemon(daemon::DaemonArgs),
-    /// Show the schedule, devices, and last applied state.
+    /// Show the switch position, devices, and last applied state.
     Status,
     /// Print the resolved config path and its contents.
     Config,
@@ -129,16 +129,7 @@ async fn doctor(config: &Config, config_path: &std::path::Path) -> Result<()> {
         }
     }
 
-    let schedule = &config.schedule;
-    println!(
-        "schedule: {} (off {} → on {})",
-        if schedule.enabled {
-            "enabled"
-        } else {
-            "disabled"
-        },
-        schedule.off,
-        schedule.on
-    );
+    let lit = State::load(config_path).lit;
+    println!("lights: {}", if lit { "on" } else { "off" });
     Ok(())
 }

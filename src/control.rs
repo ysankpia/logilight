@@ -17,9 +17,7 @@ use tokio::sync::Mutex;
 use crate::config::Config;
 use crate::daemon::Scheduler;
 use crate::device;
-use crate::schedule::{next_boundary, parse_clock, phase_at};
 use crate::state::State;
-use crate::util::now_local;
 
 /// Where the settings window connects.
 #[must_use]
@@ -149,56 +147,22 @@ async fn dispatch(
         );
     }
     match command {
-        "status" => {
-            let scheduler = scheduler.lock().await;
-            Ok(serde_json::to_string(&status(&scheduler, config_path))?)
-        }
+        "status" => Ok(serde_json::to_string(&status(config_path))?),
         "off" => {
             let scheduler = scheduler.lock().await;
             let mut state = State::load(config_path);
-            let applied = device::apply_off(&scheduler.config, &mut state).await?;
-            device::remember_colors(&mut state, &applied);
-            state.record("off", "manual", &applied)?;
-            // Hold the choice until it is changed by hand again, so neither the
-            // next tick nor the next scheduled boundary turns the lights back on.
-            state.set_manual("off", None);
+            let applied = device::apply_lit(&scheduler.config, &mut state, false).await?;
+            state.record(false, "manual", &applied);
             state.save(config_path)?;
             Ok(applied_json(&applied))
         }
         "on" => {
             let scheduler = scheduler.lock().await;
             let mut state = State::load(config_path);
-            let applied = device::apply_on_color(&scheduler.config, &mut state).await?;
-            device::remember_colors(&mut state, &applied);
-            state.record("on", "manual", &applied)?;
-            state.set_manual("on", None);
+            let applied = device::apply_lit(&scheduler.config, &mut state, true).await?;
+            state.record(true, "manual", &applied);
             state.save(config_path)?;
             Ok(applied_json(&applied))
-        }
-        "auto" => {
-            let scheduler = scheduler.lock().await;
-            let mut state = State::load(config_path);
-            state.clear_manual();
-            let phase = phase_at(&scheduler.config.schedule, now_local());
-            let applied = device::apply_phase(&scheduler.config, &mut state, phase).await?;
-            let name = match phase {
-                crate::schedule::Phase::Off => "off",
-                crate::schedule::Phase::On => "on",
-            };
-            state.record(name, "scheduled", &applied)?;
-            state.save(config_path)?;
-            Ok(applied_json(&applied))
-        }
-        "schedule" => {
-            let off = parts.next().context("schedule needs OFF ON")?;
-            let on = parts.next().context("schedule needs OFF ON")?;
-            parse_clock(off).with_context(|| format!("invalid time {off}"))?;
-            parse_clock(on).with_context(|| format!("invalid time {on}"))?;
-            let mut scheduler = scheduler.lock().await;
-            scheduler.config.schedule.off = off.to_string();
-            scheduler.config.schedule.on = on.to_string();
-            save_config(&scheduler.config, config_path)?;
-            Ok(serde_json::json!({ "ok": true }).to_string())
         }
         "reload" => {
             let mut scheduler = scheduler.lock().await;
@@ -210,83 +174,33 @@ async fn dispatch(
     }
 }
 
-fn save_config(config: &Config, config_path: &Path) -> Result<()> {
-    let text = config.to_toml()?;
-    std::fs::write(config_path, text)
-        .with_context(|| format!("write {}", config_path.display()))?;
-    Ok(())
-}
-
 fn applied_json(applied: &[crate::state::AppliedDevice]) -> String {
     serde_json::json!({ "ok": true, "applied": applied }).to_string()
 }
 
 #[derive(Serialize)]
 struct Status {
-    /// Phase that is actually in force right now, manual override included.
-    phase: &'static str,
-    /// Whether a manual on/off is holding instead of the schedule.
-    manual: bool,
+    /// The switch position the daemon holds and reconciles to.
+    lit: bool,
+    /// First device that accepted the last write, empty when none has.
     device: String,
     devices: Vec<String>,
-    off: String,
-    on: String,
-    next: Option<String>,
-    captured: String,
     updated: Option<String>,
     action: Option<String>,
     permission: bool,
 }
 
-fn status(scheduler: &Scheduler, config_path: &Path) -> Status {
-    let config = &scheduler.config;
+fn status(config_path: &Path) -> Status {
     let state = State::load(config_path);
-    let now = now_local();
-    let scheduled = phase_at(&config.schedule, now);
-    let manual = state.active_manual().map(str::to_string);
-    // The panel shows what the lights are doing, so a manual choice wins here
-    // too; otherwise it would claim "scheduled off" while the lights are on.
-    let phase = match manual.as_deref() {
-        Some("off") => "off",
-        Some(_) => "on",
-        None => match scheduled {
-            crate::schedule::Phase::Off => "off",
-            crate::schedule::Phase::On => "on",
-        },
-    };
     let devices: Vec<String> = state
         .applied
         .iter()
         .map(|device| device.name.clone())
         .collect();
-    let device = devices
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "no device".into());
-    let captured = state
-        .captured
-        .values()
-        .next()
-        .cloned()
-        .unwrap_or_else(|| config.restore.fallback.clone());
-    // While an override holds, the next change is when it lapses.
-    let next = match manual.is_some() {
-        true => state
-            .manual_until
-            .as_deref()
-            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-            .map(|at| at.to_rfc3339()),
-        false => next_boundary(&config.schedule, now).map(|at| at.to_rfc3339()),
-    };
     Status {
-        phase,
-        manual: manual.is_some(),
-        device,
+        lit: state.lit,
+        device: devices.first().cloned().unwrap_or_default(),
         devices,
-        off: config.schedule.off.clone(),
-        on: config.schedule.on.clone(),
-        next,
-        captured,
         updated: state.updated_at.clone(),
         action: state.last_action.clone(),
         permission: openlogi_hid::permissions::has_access(),

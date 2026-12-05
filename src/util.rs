@@ -1,7 +1,5 @@
 //! Small shared helpers: colour parsing, the worker runtime, and the clock.
 
-use std::time::Duration;
-
 use anyhow::{Result, bail};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
@@ -56,21 +54,6 @@ pub fn format_hex_color(color: Rgb) -> String {
 #[must_use]
 pub fn now_local() -> DateTime<Local> {
     Local::now()
-}
-
-/// Format a duration for log lines.
-#[must_use]
-pub fn human_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    let hours = seconds / 3600;
-    let minutes = (seconds % 3600) / 60;
-    if hours > 0 {
-        format!("{hours}h{minutes:02}m")
-    } else if minutes > 0 {
-        format!("{minutes}m{:02}s", seconds % 60)
-    } else {
-        format!("{seconds}s")
-    }
 }
 
 /// Build the current-thread runtime every command runs on.

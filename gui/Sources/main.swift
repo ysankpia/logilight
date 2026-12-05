@@ -1,4 +1,4 @@
-// LogiLight — settings window for the scheduled lighting agent.
+// LogiLight — the lights switch and its menu bar item.
 //
 // The daemon owns HID access (that is where the Input Monitoring grant
 // lives), so this window never touches the device. It talks to the daemon

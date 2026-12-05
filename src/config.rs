@@ -1,8 +1,8 @@
 //! Configuration file handling.
 //!
 //! The file is plain TOML so it can be edited by hand and kept in a dotfiles
-//! repository. Unknown keys are rejected: a typo in a schedule must be an
-//! error, not a silently ignored rule.
+//! repository. Unknown keys inside a table are rejected, so a typo in a device
+//! filter is an error rather than a silently ignored rule.
 
 use std::path::{Path, PathBuf};
 
@@ -14,7 +14,7 @@ use crate::util::Rgb;
 /// The colour written when lighting is "off".
 pub const OFF_COLOR: Rgb = Rgb::new(0, 0, 0);
 
-/// Which devices the scheduler drives.
+/// Which devices the switch drives.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DeviceFilter {
@@ -52,36 +52,23 @@ impl DeviceFilter {
     }
 }
 
-/// A daily off/on window.
+/// How the daemon keeps the mouse in sync with the switch.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Schedule {
-    /// Whether the schedule runs at all.
-    pub enabled: bool,
-    /// Local wall-clock time to turn lighting off, `HH:MM`.
-    pub off: String,
-    /// Local wall-clock time to restore lighting, `HH:MM`.
-    pub on: String,
-    /// Re-check the clock this often, in seconds. The timer is also woken at
-    /// exact boundaries, so this only bounds drift and sleep/wake recovery.
-    pub tick_seconds: u64,
+pub struct Reapply {
+    /// Re-check this often, in seconds. The written colour lives in the
+    /// device's RAM, so a sleep or a firmware replay can forget it.
+    pub interval_seconds: u64,
     /// Re-apply the current state when a device appears (for example after a
     /// mouse wakes from sleep and the firmware forgot its RAM-only colour).
-    pub reapply_on_arrival: bool,
-    /// How often to scan for newly connected devices and for colour drift, in
-    /// seconds.
-    pub scan_seconds: u64,
+    pub on_arrival: bool,
 }
 
-impl Default for Schedule {
+impl Default for Reapply {
     fn default() -> Self {
         Self {
-            enabled: true,
-            off: "22:00".to_string(),
-            on: "07:00".to_string(),
-            tick_seconds: 30,
-            reapply_on_arrival: true,
-            scan_seconds: 20,
+            interval_seconds: 20,
+            on_arrival: true,
         }
     }
 }
@@ -104,14 +91,18 @@ impl Default for Restore {
 }
 
 /// Everything the daemon reads from disk.
+///
+/// Unknown top-level tables are ignored on purpose: a config written by the
+/// scheduled build still carries `[schedule]`, and an upgrade must not need a
+/// hand edit.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Config {
     /// Which devices to drive.
     pub devices: DeviceFilter,
-    /// The daily window.
-    pub schedule: Schedule,
-    /// What to restore when the window ends.
+    /// How often to reconcile, and when a device appears.
+    pub reapply: Reapply,
+    /// What to restore when the lights come back.
     pub restore: Restore,
     /// Write a line per transition to the log.
     pub verbose: bool,
@@ -121,7 +112,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             devices: DeviceFilter::default(),
-            schedule: Schedule::default(),
+            reapply: Reapply::default(),
             restore: Restore::default(),
             verbose: true,
         }
@@ -152,7 +143,7 @@ impl Config {
     /// Serialize back to TOML with the documenting comments intact.
     pub fn to_toml(&self) -> Result<String> {
         let mut out = String::new();
-        out.push_str("# logilight — scheduled lighting control for Logitech mice.\n");
+        out.push_str("# logilight — a lighting switch for Logitech mice.\n");
         out.push_str("# Edit and restart the agent: launchctl kickstart -k gui/$(id -u)/com.luhui.logilight\n\n");
         out.push_str("# Write a timestamped line per transition to the log.\n");
         out.push_str(&format!("verbose = {}\n\n", self.verbose));
@@ -167,25 +158,16 @@ impl Config {
             "product_ids = {}\n\n",
             toml_u16_array(&self.devices.product_ids)
         ));
-        out.push_str("[schedule]\n");
-        out.push_str(&format!("enabled = {}\n", self.schedule.enabled));
+        out.push_str("[reapply]\n");
+        out.push_str("# The colour lives in the device's RAM; a sleep can forget it.\n");
         out.push_str(&format!(
-            "# Local wall-clock times, HH:MM.\noff = \"{}\"\n",
-            self.schedule.off
+            "interval_seconds = {}\n",
+            self.reapply.interval_seconds
         ));
-        out.push_str(&format!("on = \"{}\"\n", self.schedule.on));
-        out.push_str(&format!("tick_seconds = {}\n", self.schedule.tick_seconds));
-        out.push_str(&format!(
-            "reapply_on_arrival = {}\n",
-            self.schedule.reapply_on_arrival
-        ));
-        out.push_str(&format!(
-            "scan_seconds = {}\n\n",
-            self.schedule.scan_seconds
-        ));
+        out.push_str(&format!("on_arrival = {}\n\n", self.reapply.on_arrival));
         out.push_str("[restore]\n");
         out.push_str(&format!(
-            "# Dawn colour, used only when a device cannot take its LEDs back.\nfallback = \"{}\"\n",
+            "# Colour used only when a device cannot take its LEDs back.\nfallback = \"{}\"\n",
             self.restore.fallback
         ));
         Ok(out)
@@ -193,17 +175,10 @@ impl Config {
 
     /// Reject values that would make the daemon behave unexpectedly.
     pub fn validate(&self) -> Result<()> {
-        crate::schedule::parse_clock(&self.schedule.off)
-            .with_context(|| "schedule.off must be HH:MM")?;
-        crate::schedule::parse_clock(&self.schedule.on)
-            .with_context(|| "schedule.on must be HH:MM")?;
         crate::util::parse_hex_color(&self.restore.fallback)
             .with_context(|| "restore.fallback must be six hex digits")?;
-        if self.schedule.tick_seconds == 0 {
-            anyhow::bail!("schedule.tick_seconds must be at least 1");
-        }
-        if self.schedule.scan_seconds == 0 {
-            anyhow::bail!("schedule.scan_seconds must be at least 1");
+        if self.reapply.interval_seconds == 0 {
+            anyhow::bail!("reapply.interval_seconds must be at least 1");
         }
         Ok(())
     }

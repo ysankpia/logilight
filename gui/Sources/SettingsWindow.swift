@@ -1,4 +1,4 @@
-// The settings window: one status card with the night bar, four rows, footer.
+// The settings window: one status card, one lights switch, the footer.
 
 import Cocoa
 
@@ -65,7 +65,7 @@ extension AppDelegate {
         content.layer?.backgroundColor = Palette.background.cgColor
         window.contentView = content
 
-        // ---- status card: the one moment ----
+        // ---- status card: what the lights are doing ----
 
         let card = NSView()
         card.wantsLayer = true
@@ -94,18 +94,7 @@ extension AppDelegate {
         detailStack.alignment = .leading
         detailStack.spacing = 4
 
-        nightBar = NightBarView()
-
-        lastLabel = label("", size: 12, color: Palette.muted)
-        nowLabel = label("", size: 12, color: Palette.muted)
-        lastLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        nowLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        let lastRow = NSStackView(views: [lastLabel, nowLabel])
-        lastRow.orientation = .horizontal
-        lastRow.distribution = .equalSpacing
-        lastRow.alignment = .centerY
-
-        for view in [stateRow, detailStack, nightBar, lastRow] as [NSView] {
+        for view in [stateRow, detailStack] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             card.addSubview(view)
         }
@@ -117,70 +106,60 @@ extension AppDelegate {
             detailStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 36),
             detailStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
             detailStack.topAnchor.constraint(equalTo: stateRow.bottomAnchor, constant: 4),
-
-            nightBar.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 36),
-            nightBar.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
-            nightBar.topAnchor.constraint(equalTo: detailStack.bottomAnchor, constant: 16),
-            nightBar.heightAnchor.constraint(equalToConstant: 32),
-
-            lastRow.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 36),
-            lastRow.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
-            lastRow.topAnchor.constraint(equalTo: nightBar.bottomAnchor, constant: 12),
-            lastRow.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -20),
+            detailStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -20),
         ])
 
-        // ---- settings ----
+        // ---- the one control: on means the LEDs are on ----
 
-        // Three states, one control: the same primitive the schedule uses.
-        lightStateControl = NSSegmentedControl(
-            labels: [text.stateSchedule, text.stateOn, text.stateOff],
-            trackingMode: .selectOne,
-            target: self,
-            action: #selector(lightStateChanged)
-        )
-        lightStateControl.segmentStyle = .rounded
-        lightStateControl.selectedSegment = 0
-        lightStateControl.widthAnchor.constraint(equalToConstant: 176).isActive = true
+        lightsSwitch = NSSwitch()
+        lightsSwitch.state = .off
+        lightsSwitch.isEnabled = false
+        lightsSwitch.target = self
+        lightsSwitch.action = #selector(lightsChanged)
+        lightsSwitch.setAccessibilityLabel(text.rowLights)
 
-        offPicker = timePicker("22:00")
-        onPicker = timePicker("07:00")
+        let settings = row(text.rowLights, lightsSwitch)
+
+        // ---- footer: language, then the two maintenance buttons ----
 
         languagePopup = NSPopUpButton()
-        languagePopup.addItems(withTitles: [text.languageSystem, "English", "简体中文"])
+        languagePopup.addItems(withTitles: [
+            text.languageSystem,
+            Strings.english.displayName,
+            Strings.chinese.displayName,
+        ])
         switch stored {
-        case "en": languagePopup.selectItem(at: 1)
-        case "zh-Hans": languagePopup.selectItem(at: 2)
+        case Strings.english.code: languagePopup.selectItem(at: 1)
+        case Strings.chinese.code: languagePopup.selectItem(at: 2)
         default: languagePopup.selectItem(at: 0)
         }
         languagePopup.target = self
         languagePopup.action = #selector(languageChanged)
         languagePopup.widthAnchor.constraint(equalToConstant: 120).isActive = true
 
-        let times = NSStackView(views: [
-            row(text.rowOff, offPicker),
-            row(text.rowOn, onPicker),
-        ])
-        times.orientation = .vertical
-        times.alignment = .leading
-        times.spacing = 12
-
-        let settings = NSStackView(views: [
-            row(text.rowLightState, lightStateControl),
-            times,
-            row(text.rowLanguage, languagePopup),
-        ])
-        settings.orientation = .vertical
-        settings.alignment = .leading
-        settings.spacing = 12
-        settings.setCustomSpacing(20, after: times)
-
-        let rule = hairline()
-        let footer = NSStackView(views: [
+        let actions = NSStackView(views: [
             button(text.openPrivacy, action: #selector(openPrivacy)),
             button(text.restartAgent, action: #selector(restartAgent)),
         ])
-        footer.orientation = .horizontal
-        footer.spacing = 8
+        actions.orientation = .horizontal
+        actions.spacing = 8
+
+        let footer = NSView()
+        for view in [languagePopup, actions] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            footer.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            languagePopup.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
+            languagePopup.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+
+            actions.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+            actions.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            actions.leadingAnchor.constraint(greaterThanOrEqualTo: languagePopup.trailingAnchor, constant: 12),
+            footer.heightAnchor.constraint(equalToConstant: 28),
+        ])
+
+        let rule = hairline()
 
         for view in [card, settings, rule, footer] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -199,6 +178,7 @@ extension AppDelegate {
             rule.topAnchor.constraint(equalTo: settings.bottomAnchor, constant: 24),
 
             footer.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
+            footer.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
             footer.topAnchor.constraint(equalTo: rule.bottomAnchor, constant: 16),
             footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -24),
         ])
@@ -214,7 +194,6 @@ extension AppDelegate {
     /// Rebuild the window in the newly selected language, keeping its frame.
     func rebuildWindow() {
         let frame = window.frame
-        refreshTimer?.invalidate()
         window.close()
         NSStatusBar.system.removeStatusItem(statusItem)
         stateItems.removeAll()
@@ -222,21 +201,15 @@ extension AppDelegate {
         buildWindow()
         window.setFrame(frame, display: true)
         refresh()
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            self?.refresh()
-        }
+        startRefreshTimer()
     }
 
     @objc func languageChanged() {
         switch languagePopup.indexOfSelectedItem {
-        case 1: UserDefaults.standard.set("en", forKey: languageKey)
-        case 2: UserDefaults.standard.set("zh-Hans", forKey: languageKey)
+        case 1: UserDefaults.standard.set(Strings.english.code, forKey: languageKey)
+        case 2: UserDefaults.standard.set(Strings.chinese.code, forKey: languageKey)
         default: UserDefaults.standard.set("auto", forKey: languageKey)
         }
         rebuildWindow()
-    }
-
-    func locale() -> Locale {
-        Locale(identifier: strings.code == "zh-Hans" ? "zh_Hans_CN" : "en_US")
     }
 }
