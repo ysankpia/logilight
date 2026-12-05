@@ -1,232 +1,176 @@
 # LogiLight
 
-[![CI](https://github.com/ysankpia/logilight/actions/workflows/ci.yml/badge.svg)](https://github.com/ysankpia/logilight/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/ysankpia/logilight?sort=semver)](https://github.com/ysankpia/logilight/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/ysankpia/logilight/actions/workflows/ci.yml/badge.svg)](https://github.com/ysankpia/logilight/releases)
+[![License](https://img.shields.io/github/license/ysankpia/logilight?color=blue)](LICENSE)
 
-A tiny macOS daemon that turns a Logitech mouse's RGB lighting **off at night and
-back on in the morning**, without Logi Options+ or G HUB.
+A lighting switch for a Logitech mouse on macOS, without Logi Options+ or G HUB
+running in the background.
 
-Device configuration — DPI, effects, buttons — belongs to Logitech G HUB. This
-tool owns only what G HUB cannot do: the clock.
+Turn the lights off and they stay off. No clock, no schedule, nothing turns them
+back on by itself. Turn them on and the mouse's own effect returns.
 
-Default schedule: **off at 22:00, restore at 07:00**, every day.
+Everything else about the device, including DPI, buttons and effects, belongs to
+Logitech G HUB. This tool owns one thing: a switch that survives restarts.
 
-Built on the same HID++ device layer as [OpenLogi](https://github.com/AprilNEA/OpenLogi)
-(`openlogi-hid`, pinned to `ad3802aa` / v0.8.14).
-Tested end-to-end on a wired **G502 HERO** (`046d:c08b`), which exposes HID++
-`0x8070 ColorLedEffects`.
+Built on the HID++ device layer from [OpenLogi](https://github.com/AprilNEA/OpenLogi)
+(`openlogi-hid`, pinned to `ad3802aa` / v0.8.14). Tested on a **G102 LIGHTSYNC**
+(`046d:c092`), which has no `0x8070` colour read-back, and a **G502 HERO**
+(`046d:c08b`), which has one.
 
-## What works
+## What it does
 
-- Sets a solid colour through HID++ `0x8070`, with the `0x8071` / `0x808x`
-  fallbacks OpenLogi uses for other devices.
-- Captures the colour that was live when the lights went out and restores that
-  exact colour in the morning (`restore.mode = "captured"`). A device that
-  cannot report its colour — the G102 has no `0x8070` read-back — is left
-  alone, so its own lighting effect survives instead of being painted over.
-- Runs as a per-user `launchd` agent, starts at login, survives sleep/wake and
-  device reconnects.
-- Re-applies the night colour if the mouse forgets it (the write is volatile
-  RAM, so a power cycle or firmware replay can undo it).
-- Hot-reloads nothing: edit the config and restart the agent (one command).
+- Writes black through HID++ `0x8070` and the `0x8071` / `0x808x` fallbacks.
+- Keeps the switch position in `state.json`. A restart, a login, or a lost
+  permission cannot flip it back.
+- Hands the LEDs back to the device's firmware when you switch the lights on, so
+  the effect you configured in G HUB returns. Only a device that cannot release
+  its LEDs is repainted, with the colour captured at lights-out.
+- Re-applies the switch position when the mouse appears and on a fixed interval,
+  because the written colour lives in the device's RAM and a sleep can forget
+  it. Devices that cannot report their colour are never rewritten blindly.
+- Runs as a per-user `launchd` agent. It asks for **Input Monitoring** and
+  nothing else. No input tap, no network.
 
 ## Install
 
-Requirements: macOS 13+, Rust stable (1.98 or newer), and the mouse connected.
-The OpenLogi crates are pulled from GitHub at a pinned revision, so there is
-nothing else to clone.
+Requirements: macOS 13+, Rust stable, and the mouse connected.
 
 ```sh
 git clone https://github.com/ysankpia/logilight.git
 cd logilight
 cargo build --release
-./target/release/logilight install     # agent (background, invisible)
-./scripts/build-gui.sh                 # settings app in /Applications
+./target/release/logilight install     # background agent
+./scripts/build-gui.sh                 # menu bar app in /Applications
 ```
 
-Building the settings app needs only the **Command Line Tools**, not Xcode
-(`xcrun swiftc` is enough). `xcode-select -p` should print
-`/Library/Developer/CommandLineTools`.
+Building the app needs the **Command Line Tools**, not Xcode. `xcode-select -p`
+should print `/Library/Developer/CommandLineTools`.
 
 `install` does four things:
 
 1. Creates `~/Library/Application Support/logilight/config.toml` if missing.
-2. Installs a minimal `LogiLight.app` agent bundle under the same directory and
-   signs it with a stable local self-signed certificate.
+2. Installs a minimal agent bundle under the same directory and signs it with a
+   stable local certificate.
 3. Registers `~/Library/LaunchAgents/com.luhui.logilight.plist` and starts it.
-4. Asks for **Input Monitoring** the first time.
+4. Asks for Input Monitoring the first time.
 
-The agent never installs an input tap: scrolling stays with whatever already
-owns it (smooth-scrolling utilities do that better than a second tap would), so
-this tool asks for Input Monitoring only.
+The grant is tied to the certificate, so rebuilding keeps it.
 
-Reinstalling an unchanged build does nothing at all (under 0.2 s, no signing).
-Rebuilding re-signs the app, but with the same certificate, so the existing
-grant keeps working.
+## Using it
 
-### The settings app
+The app lives in the menu bar. Closing the window hides it; the switch keeps
+working. The menu bar item opens the window and offers the same switch.
 
-`scripts/build-gui.sh` compiles `gui/Sources/*.swift`, draws the icon, signs the
-bundle, and installs **`/Applications/LogiLight.app`** — a menu bar app with a
-settings window. It is a thin front end: the daemon keeps the HID connection (and
-the Input Monitoring grant), and the window talks to it over
-`~/Library/Application Support/logilight/control.sock`. That is why the settings
-window never triggers a TCC prompt of its own.
+The window shows what the lights are doing and one control:
 
-The app is a background agent (`LSUIElement`, activation policy `.accessory`), so
-it has no Dock tile, no ⌘-Tab entry, and no row in the Force Quit window. It
-lives in the menu bar instead:
+- **Lights** on means the LED is on and the device is in charge.
+- **Lights** off writes black and holds it. Nothing else turns the lights back
+  on.
 
-- closing the settings window hides it; the menu bar item keeps running;
-- the menu bar menu opens the window, switches the lights between
-  _Off / On / Schedule_, and quits;
-- the icon dims while the lights are off, and its tooltip names the state;
-- opening the app again from Finder brings the window back instead of starting a
-  second copy.
+The switch reads its position from the daemon on every refresh, so a change made
+from the menu bar or the CLI shows up in the window.
 
-From the window you can:
-
-- read the status card: current state, next change, schedule, night colour,
-  and the last action;
-- choose **Schedule / On / Off** for the lights. _Schedule_ follows the times
-  below. _On_ and _Off_ hold your choice until you pick another one, so turning
-  the lights off at noon keeps them off past the evening and the next morning
-  until you choose _Schedule_ again. Nothing is written to the config when you
-  use these, so the timetable itself stays as it was;
-- set the off and on times with the clock pickers — each time has an hour column
-  and a minute column of arrows, and the value saves as soon as it changes. There
-  is no Save button and no text to parse;
-- choose “restore the colour it had” or a fixed morning colour;
-- pick a colour with the colour well; it is stored and applied immediately, or
-  reuse **Apply colour now** to push the current well value again;
-- switch the interface between **English and Simplified Chinese** — it follows
-  the system language until you pick one, and the choice is remembered;
-- open Input Monitoring settings, or restart the agent.
-
-Everything except the light switch itself autosaves: times, morning colour,
-colour well and language write through the daemon the moment they change, and a
-small “Saved” note confirms it.
-
-The agent bundle stays hidden on purpose: it is a background service. The
-visible app is the one in `/Applications`.
+The footer has the language choice, a link to Input Monitoring, and a button
+that restarts the agent.
 
 ### The one permission macOS requires
 
 Opening a HID device from a background process needs
-**System Settings → Privacy & Security → Input Monitoring**. The terminal you
-build from already has that permission for its own child processes; a `launchd`
-agent is a different process identity and needs its own grant.
+**System Settings → Privacy & Security → Input Monitoring**. The grant belongs to
+the agent, not to the settings app, because the agent is the only process that
+opens the mouse. A rebuild re-signs with the same certificate and keeps it.
 
-`install` opens `LogiLight.app` so macOS raises the consent prompt. Turn on
-“LogiLight” in the Input Monitoring list. The grant is tied to the certificate,
-not to the binary hash, so **rebuilding and reinstalling keeps the grant**.
-
-> Why a self-signed certificate instead of ad-hoc signing? TCC stores a
-> designated requirement. Ad-hoc signing produces `cdhash H"…"`, which changes
-> on every rebuild and silently invalidates the grant. A certificate-based
-> requirement (`identifier "com.luhui.logilight" and certificate root = H"…"`)
-> survives rebuilds.
-
-The certificate and its private key live in your **login keychain**, which is
-already unlocked and whose password you know. The first time `codesign` uses it,
-macOS may show “codesign wants to sign using key …” — choose **Always Allow**
-once and it never asks again. That is why the tool never creates a separate
-keychain: a separate keychain would prompt for its own password, which is not
-the password anyone would think to type.
-
-If a rebuild ever loses the grant, reset the stale TCC row and approve once:
+If a rebuild ever loses the grant:
 
 ```sh
 tccutil reset ListenEvent com.luhui.logilight
 ./target/release/logilight install
 ```
 
-## Usage
+Then approve the prompt once.
+
+## CLI
 
 ```sh
-logilight status              # schedule, phase, next change, devices, live colour
-logilight doctor              # permission + device inventory
-logilight daemon --once       # evaluate the schedule once and exit
+logilight status              # switch position, last change, devices, live colour
+logilight doctor              # permission, device inventory, switch position
+logilight daemon --once       # apply the switch once and exit
 ```
 
-`off`, `on` and `color` take a manual hold that lasts until another one is
-chosen, exactly like the window's switch: `logilight auto` hands control back to
-the timetable, and until then no scheduled boundary changes the lights.
-
-Run these with the installed binary if it is not on `PATH`:
+The installed binary:
 
 ```sh
 "$HOME/Library/Application Support/logilight/LogiLight.app/Contents/MacOS/logilight" status
 ```
 
-### Changing the schedule
+The CLI has no `on` or `off`. The switch lives in the app, which talks to the
+daemon over `~/Library/Application Support/logilight/control.sock`. One request
+per connection, one line of JSON back:
 
-Edit `~/Library/Application Support/logilight/config.toml`:
-
-```toml
-verbose = true
-
-[devices]
-names = []                 # case-insensitive substrings; empty = all lighting devices
-product_ids = []           # e.g. [49291] for 0xc08b
-
-[schedule]
-enabled = true
-off = "22:00"              # local wall clock, HH:MM
-on = "07:00"               # may be earlier than off (crosses midnight)
-tick_seconds = 30
-reapply_on_arrival = true
-scan_seconds = 20
-
-[restore]
-fallback = "ffffff"        # dawn colour, only for a device that cannot take its LEDs back
-
+```sh
+printf 'off\n' | nc -U "$HOME/Library/Application Support/logilight/control.sock"
 ```
 
-Then restart the agent:
+Commands: `status`, `on`, `off`, `reload`.
+
+## Config
+
+Edit `~/Library/Application Support/logilight/config.toml`, then restart the
+agent:
 
 ```sh
 launchctl kickstart -k gui/$(id -u)/com.luhui.logilight
 ```
 
-`off` and `on` may be any `HH:MM`; a window that crosses midnight is normal.
-`off == on` means “off all day”.
+```toml
+verbose = true
 
-### Logs
+[devices]
+names = []                 # case-insensitive substrings; empty = every lighting device
+product_ids = []           # e.g. [49291] for 0xc08b
+
+[reapply]
+interval_seconds = 20      # re-check the switch position this often
+on_arrival = true          # re-apply when the mouse appears
+
+[restore]
+fallback = "ffffff"        # only for a device that cannot take its LEDs back
+```
+
+A config written by an older build still carries a `[schedule]` table. The daemon
+ignores it. Delete the table when you edit the file.
+
+## Logs
 
 ```sh
 tail -f "$HOME/Library/Application Support/logilight/log/logilight.log"
 ```
+
+Each line has a timestamp. Every switch change, startup, arrival and re-apply is
+recorded, and control requests name the process that sent them.
 
 ## How it works
 
 ```
 launchd ──> LogiLight.app/Contents/MacOS/logilight daemon
                               │
-                              ├─ every tick: read local clock, decide On/Off
-                              ├─ on transition: enumerate → read live colour → write #000000
-                              └─ at the morning edge: write the captured colour back
+                              ├─ reads the switch position from state.json
+                              ├─ startup, device arrival, every 20 s: reconcile
+                              └─ off: write #000000; on: release 0x8071 control
 ```
 
-- Discovery and routing come from `openlogi-hid` (`enumerate`,
-  `DeviceRoute::for_slot`).
-- Writes go through `openlogi_hid::set_keyboard_color`, which drives `0x8070
-ColorLedEffects` with volatile persistence and falls back to `0x8071`,
-  `0x8081`, `0x8080`.
-- Reading the live colour opens the same channel and calls `0x8070`'s
-  `getCurrentColor`. If the device cannot report it, the configured
-  `restore.fallback` is used.
+- Discovery and routing come from `openlogi-hid`.
+- Writes use `set_keyboard_color`, which drives `0x8070 ColorLedEffects` with
+  volatile persistence and falls back to `0x8071`, `0x8081`, `0x8080`.
+- Turning the lights on clears the software-control byte in `0x8071` for every
+  cluster, so the firmware effect returns. The tool never has to know what the
+  effect was.
+- A device that cannot release the LEDs is repainted from `state.json`'s
+  captured colour, or `restore.fallback`.
 
-### Manual override
-
-A manual _On_ or _Off_ is stored in `state.json` as `manual` plus `manual_until`
-(`null`, meaning no deadline). While it holds, the daemon keeps that phase
-instead of the clock, which is what stops the next tick from undoing your click.
-The hold lasts until you choose another state: no scheduled boundary overrides
-it, so _Off_ at noon keeps the lights off through the night and the next
-morning. Choosing _Schedule_ in the window (or `logilight auto`) clears it and
-the timetable takes over again.
+`state.json` holds one truth, `lit`, plus the last action, the devices that
+accepted the last write, and the captured colours. A state written by the
+scheduled build is migrated on load: its `manual` or `phase` value becomes `lit`.
 
 ## Uninstall
 
@@ -239,30 +183,27 @@ Remove “LogiLight” from Input Monitoring afterwards if you like.
 
 ## Troubleshooting
 
-**Nothing happens at 22:00.** Check Input Monitoring is on for “LogiLight”, then
-`launchctl kickstart -k gui/$(id -u)/com.luhui.logilight`. `logilight doctor`
-shows `input monitoring: granted|NOT granted`.
+**The switch does nothing.** Check Input Monitoring is on for “LogiLight”, then
+run `logilight doctor`. It prints `input monitoring: granted` or `NOT granted`.
 
 **“Failed to match existing code requirement” in Console.** A stale TCC row from
 an ad-hoc-signed build. Run `tccutil reset ListenEvent com.luhui.logilight`, then
 `logilight install` and approve once.
 
-**The light comes back at night.** The colour write is volatile. The daemon
-re-applies on device arrival and drift every `scan_seconds`; a very short
-`scan_seconds` catches firmware replays faster.
+**The lights come back after sleep.** The colour write is volatile. The daemon
+re-applies on arrival and on the interval in `[reapply]`. A shorter interval
+catches firmware replays faster.
 
-**It fights OpenLogi / Logi Options+.** Both programs open the same HID device.
-Quit the other one, or keep LogiLight as the only thing driving lighting.
+**It fights G HUB.** Both programs can drive the same HID device. G HUB keeps
+ownership of effects and DPI; close it while you change the switch if the two
+disagree.
 
-## Notes / limitations
+## Notes
 
-- The G502 HERO has a single RGB zone; the tool writes the same colour to every
-  zone a device reports.
-- Restoring replaces an animated effect with a solid colour. That is the
-  documented behaviour of the captured mode; use `restore.mode = "fixed"` if you
-  prefer a fixed daytime colour.
-- Only the mouse(s) matching the filter are touched. Keyboards with HID++ RGB
-  are also supported by the same write path, but were not the target here.
+- Restoring the lights means releasing the LEDs. If G HUB is closed, the mouse
+  shows its onboard effect.
+- Only devices matching the filter are touched. The same write path works for
+  HID++ keyboards.
 
 ## Releasing
 
@@ -270,8 +211,8 @@ Quit the other one, or keep LogiLight as the only thing driving lighting.
 the pull request.
 
 1. Add user-visible changes to `## [Unreleased]` in `CHANGELOG.md` as you go.
-2. Before tagging, rename the section to the new version and a date, then add a
-   fresh `## [Unreleased]` above it. Also bump `version` in `Cargo.toml` and
+2. Before tagging, rename that section to the new version and date, add a fresh
+   `## [Unreleased]` above it, and bump `version` in `Cargo.toml` and
    `CFBundleShortVersionString` in `scripts/build-gui.sh`.
 3. Update the compare links at the bottom of `CHANGELOG.md`.
 4. Tag and release:
@@ -282,54 +223,30 @@ the pull request.
    gh release create v0.2.0 --title "v0.2.0" --notes-file notes.md
    ```
 
-   The release body is the changelog section for that version, not the
-   auto-generated list: `.github/release.yml` categories only help once pull
-   requests carry the matching labels.
-
 Versions follow [SemVer](https://semver.org/): `0.x` treats any behaviour change
-as minor. There are no prebuilt binaries; each release is source-only.
-
-## Research trail
-
-The device layer is [OpenLogi](https://github.com/AprilNEA/OpenLogi) at commit
-`ad3802a` (v0.8.14), pulled as a pinned git dependency. The relevant source:
-
-- `crates/openlogi-device/src/write/lighting.rs` — `LightingMethod::Auto`,
-  `set_color_effects`, zone/effect discovery.
-- `crates/openlogi-hidpp/src/feature/color_led_effects.rs` — typed `0x8070`
-  (`get_info`, `get_zone_info`, `get_zone_effect_info`, `set_zone_effect`,
-  `get_current_color`).
-- `crates/openlogi-hid/src/permissions.rs` — macOS Input Monitoring gate.
-- `crates/openlogi-cli/src/cmd/diag/lighting.rs` — the CLI reference this tool
-  started from.
+as minor. Releases are source-only.
 
 ## 中文速览
 
-LogiLight 是一个 macOS 小工具：到点自动关闭罗技鼠标的灯光，早上再恢复。
+LogiLight 是 macOS 上的一个罗技鼠标灯光开关：关掉就一直关着，打开就恢复
+鼠标自己的灯效，没有任何定时，不会自己亮起来。
 
-- 安装：`cargo build --release`，然后 `./target/release/logilight install`
-  装后台服务，`./scripts/build-gui.sh` 装图形界面到 `/Applications`。
-- 图形界面默认跟随系统语言，可在窗口里的「语言」一栏切换 English / 简体中文，
-  选择会被记住。
-- 界面里「灯光状态」有三档：**定时**（按下面的时间走）、**打开**、**关闭**。
-  手动选打开或关闭后，会一直保持到下一次定时切换，之后自动交还给定时。
-- 时间、早晨颜色、色块、语言都是改完立即保存，没有「保存」按钮。
-- 首次安装需要在「系统设置 → 隐私与安全性 → 输入监控」里勾选 LogiLight；
-  这个授权跟证书绑定，之后更新版本不需要重新授权。
-- 默认：22:00 关灯，07:00 恢复关灯前的颜色。也可以在界面或
-  `~/Library/Application Support/logilight/config.toml` 里改。
-- 命令行：`logilight status`、`logilight off`、`logilight on`、
-  `logilight color 3366ff`、`logilight auto`、`logilight doctor`。
+- 安装：`cargo build --release`，`./target/release/logilight install` 装后台服务，
+  `./scripts/build-gui.sh` 把菜单栏应用装到 `/Applications`。
+- 窗口里只有一个「灯光」开关，改完立即生效；菜单栏菜单也能切换。
+- 首次安装需要在「系统设置 → 隐私与安全性 → 输入监控」勾选 LogiLight，
+  授权跟证书绑定，之后更新不用重新授权。
+- 配置在 `~/Library/Application Support/logilight/config.toml`，改完
+  `launchctl kickstart -k gui/$(id -u)/com.luhui.logilight` 生效。
+- 命令行：`logilight status`、`logilight doctor`、`logilight daemon --once`。
 
 ## Contributing
 
-- [CONTRIBUTING.md](CONTRIBUTING.md) — setup, the checks CI runs, design rules,
+- [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, the checks CI runs, and the
   commit style.
-- [SECURITY.md](SECURITY.md) — report vulnerabilities privately, and what counts
-  as one here.
-- [CHANGELOG.md](CHANGELOG.md) — what changed in each release.
-- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — Contributor Covenant 2.1.
+- [SECURITY.md](SECURITY.md) explains how to report a vulnerability.
+- [CHANGELOG.md](CHANGELOG.md) lists what changed in each release.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

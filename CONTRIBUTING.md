@@ -111,7 +111,7 @@ Common types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `build`,
 `ci`, `chore`. Examples from this history:
 
 ```text
-fix: hold a manual on/off until the next scheduled boundary
+fix: keep the switch position across a restart
 build: pin rustfmt to edition 2024
 ```
 

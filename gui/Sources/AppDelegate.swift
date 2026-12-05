@@ -11,7 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
 
     var statusMenu: NSMenu!
 
-    /// Menu bar items whose titles are rebuilt each time the menu opens.
+    /// The two lighting items in the menu bar menu: on first, then off.
     var stateItems: [NSMenuItem] = []
 
     var statusLabel: NSTextField!
@@ -23,31 +23,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
     /// The amber dot that carries the state.
     var statusDot: NSView!
 
-    /// The 24 hour track under the headline.
-    var nightBar: NightBarView!
-
-    var lastLabel: NSTextField!
-
-    var nowLabel: NSTextField!
-
-    var offPicker: NSDatePicker!
-
-    var onPicker: NSDatePicker!
+    /// The one control in the window: on means the LEDs are on.
+    var lightsSwitch: NSSwitch!
 
     var languagePopup: NSPopUpButton!
-
-    var lightStateControl: NSSegmentedControl!
 
     var refreshTimer: Timer?
 
     var busy = false
-
-    /// Pause that lets a stepper click settle before the pickers are released.
-    var savedTimer: Timer?
-
-    /// Set while the time pickers should not be overwritten from the agent:
-    /// the user is mid-edit, or a save is still in flight.
-    var editingTimes = false
 
     var strings: Strings {
         Strings.resolve()
@@ -60,9 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate, N
         buildMenu()
         buildWindow()
         refresh()
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            self?.refresh()
-        }
+        startRefreshTimer()
         // Launching the app is a request to see the settings, so show the window
         // once. After that, closing it just hides it; the menu bar item stays.
         showWindow()

@@ -19,8 +19,9 @@ extension AppDelegate {
         statusMenu = NSMenu()
         statusMenu.delegate = self
 
+        let text = Strings.resolve()
         let open = NSMenuItem(
-            title: Strings.resolve().menuOpenWindow,
+            title: text.menuOpenWindow,
             action: #selector(showWindow),
             keyEquivalent: ""
         )
@@ -28,11 +29,9 @@ extension AppDelegate {
         statusMenu.addItem(open)
         statusMenu.addItem(.separator())
 
-        let text = Strings.resolve()
         for (title, action) in [
-            (text.menuOff, #selector(menuOff)),
             (text.menuOn, #selector(menuOn)),
-            (text.menuSchedule, #selector(menuSchedule)),
+            (text.menuOff, #selector(menuOff)),
         ] {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
@@ -42,8 +41,14 @@ extension AppDelegate {
         }
 
         statusMenu.addItem(.separator())
+        let about = NSMenuItem(
+            title: text.menuAbout,
+            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+            keyEquivalent: ""
+        )
+        statusMenu.addItem(about)
         let quit = NSMenuItem(
-            title: Strings.resolve().menuQuit,
+            title: text.menuQuit,
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )
@@ -85,19 +90,15 @@ extension AppDelegate {
     /// always matches what the agent is actually doing.
     func menuWillOpen(_ menu: NSMenu) {
         guard menu === statusMenu else { return }
-        let text = strings
-        for (index, item) in stateItems.enumerated() {
-            item.title = [text.menuOff, text.menuOn, text.menuSchedule][index]
-        }
-        guard let status = sendToAgent("status") else {
+        guard let reply = sendToAgent("status") else {
             stateItems.forEach { $0.state = .off }
             return
         }
-        let phase = status["phase"] as? String ?? "on"
-        let manual = status["manual"] as? Bool ?? false
-        stateItems[0].state = manual && phase == "off" ? .on : .off
-        stateItems[1].state = manual && phase != "off" ? .on : .off
-        stateItems[2].state = manual ? .off : .on
+        let status = LightingStatus(reply)
+        // A checked item claims the lights are in that state; with no mouse
+        // answering, neither claim is true.
+        stateItems[0].state = status.hasDevice && status.lit ? .on : .off
+        stateItems[1].state = status.hasDevice && !status.lit ? .on : .off
     }
 
     /// Bring the settings window back, creating nothing new if it still exists.
@@ -131,10 +132,6 @@ extension AppDelegate {
 
     @objc func menuOn() {
         run("on", describe: strings.actionOn)
-    }
-
-    @objc func menuSchedule() {
-        run("auto", describe: strings.actionScheduled)
     }
 
     func buildMenu() {

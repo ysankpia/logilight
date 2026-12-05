@@ -50,22 +50,3 @@ func sendToAgent(_ command: String) -> [String: Any]? {
           let data = text.data(using: .utf8) else { return nil }
     return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 }
-
-func hexString(_ color: NSColor) -> String {
-    let rgb = color.usingColorSpace(.deviceRGB) ?? NSColor.white
-    let red = Int((rgb.redComponent * 255).rounded())
-    let green = Int((rgb.greenComponent * 255).rounded())
-    let blue = Int((rgb.blueComponent * 255).rounded())
-    return String(format: "%02x%02x%02x", red, green, blue)
-}
-
-func nsColor(hex: String) -> NSColor {
-    let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
-    guard cleaned.count == 6, let value = UInt32(cleaned, radix: 16) else { return .white }
-    return NSColor(
-        srgbRed: CGFloat((value >> 16) & 0xFF) / 255,
-        green: CGFloat((value >> 8) & 0xFF) / 255,
-        blue: CGFloat(value & 0xFF) / 255,
-        alpha: 1
-    )
-}

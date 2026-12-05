@@ -1,5 +1,5 @@
-//! Persisted scheduler state: the phase last applied and the colours captured
-//! before each lights-out.
+//! Persisted daemon state: whether the lights are wanted on, plus the colours
+//! captured before the last lights-out.
 //!
 //! State is deliberately separate from the config: it is machine-local and
 //! rewritten by the daemon, while the config is hand-edited.
@@ -24,26 +24,36 @@ pub struct AppliedDevice {
 }
 
 /// Everything the daemon remembers across restarts.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+///
+/// One truth, `lit`: the daemon reconciles the mouse to it at startup, when a
+/// device appears, and on every drift check. There is no clock and no second
+/// flag that has to agree with it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct State {
-    /// Phase last applied: `on` or `off`.
-    pub phase: String,
+    /// Whether the lights should be on.
+    pub lit: bool,
     /// When the last write happened (RFC 3339, local offset).
     pub updated_at: Option<String>,
-    /// What the last write was: `scheduled`, `off`, `on`, `manual`, `arrival`.
+    /// What the last write was: `startup`, `manual`, `arrival`, `drift`.
     pub last_action: Option<String>,
     /// Per-route colour that was live before lighting was turned off.
     pub captured: BTreeMap<String, String>,
     /// Devices that accepted the most recent write.
     pub applied: Vec<AppliedDevice>,
-    /// Manual override phase (`on`/`off`) chosen in the settings app.
-    ///
-    /// While it holds, the daemon keeps this phase instead of the schedule, so
-    /// a manual choice is not undone by the next tick.
-    pub manual: Option<String>,
-    /// When the override stops applying (RFC 3339, next scheduled boundary).
-    pub manual_until: Option<String>,
+}
+
+impl Default for State {
+    /// A first run leaves the lights alone.
+    fn default() -> Self {
+        Self {
+            lit: true,
+            updated_at: None,
+            last_action: None,
+            captured: BTreeMap::new(),
+            applied: Vec::new(),
+        }
+    }
 }
 
 impl State {
@@ -57,7 +67,26 @@ impl State {
         let Ok(text) = std::fs::read_to_string(&path) else {
             return Self::default();
         };
-        serde_json::from_str(&text).unwrap_or_default()
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return Self::default();
+        };
+        // A state written by the scheduled build has no `lit`; it recorded the
+        // phase in `manual` or `phase`. Carry that choice over instead of
+        // turning the lights back on during an upgrade.
+        if value.get("lit").is_none() {
+            let legacy = value
+                .get("manual")
+                .or_else(|| value.get("phase"))
+                .and_then(serde_json::Value::as_str);
+            value["lit"] = serde_json::json!(legacy != Some("off"));
+        }
+        let mut state: Self = serde_json::from_value(value).unwrap_or_default();
+        // An entry written by an older build can say `released` where a colour
+        // belongs. Drop it rather than parsing it at every use.
+        state
+            .captured
+            .retain(|_, hex| crate::util::parse_hex_color(hex).is_ok());
+        state
     }
 
     /// Write state atomically next to the config.
@@ -77,82 +106,51 @@ impl State {
     }
 
     /// Record a completed write.
-    pub fn record(&mut self, phase: &str, action: &str, applied: &[AppliedDevice]) -> Result<()> {
-        self.phase = phase.to_string();
+    pub fn record(&mut self, lit: bool, action: &str, applied: &[AppliedDevice]) {
+        self.lit = lit;
         self.last_action = Some(action.to_string());
         self.updated_at = Some(now_local().to_rfc3339());
         self.applied = applied.to_vec();
-        Ok(())
-    }
-
-    /// The manual phase that should win right now, if the override still holds.
-    ///
-    /// The override expires at the next scheduled boundary so a manual choice
-    /// lasts until the schedule would have acted anyway, then hands control
-    /// back on its own. Without an expiry it holds until it is cleared.
-    #[must_use]
-    pub fn active_manual(&self) -> Option<&str> {
-        let phase = self.manual.as_deref()?;
-        if phase != "on" && phase != "off" {
-            return None;
-        }
-        let Some(until) = self.manual_until.as_deref() else {
-            return Some(phase);
-        };
-        let until = chrono::DateTime::parse_from_rfc3339(until).ok()?;
-        (now_local() < until.with_timezone(&now_local().timezone())).then_some(phase)
-    }
-
-    /// Hold `phase` manually until `until` (`None` holds it indefinitely).
-    pub fn set_manual(&mut self, phase: &str, until: Option<chrono::DateTime<chrono::Local>>) {
-        self.manual = Some(phase.to_string());
-        self.manual_until = until.map(|at| at.to_rfc3339());
-    }
-
-    /// Drop the override so the schedule takes over again.
-    pub fn clear_manual(&mut self) {
-        self.manual = None;
-        self.manual_until = None;
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Duration, Local};
+    use std::path::PathBuf;
 
     use super::State;
 
-    fn held(offset: Duration) -> State {
+    fn scratch(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("logilight-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        path.join("config.toml")
+    }
+
+    #[test]
+    fn a_fresh_state_leaves_the_lights_on() {
+        let config = scratch("fresh");
+        assert!(State::load(&config).lit);
+    }
+
+    #[test]
+    fn a_state_written_by_the_scheduled_build_keeps_the_lights_off() {
+        let config = scratch("legacy-off");
+        std::fs::write(
+            crate::config::state_path(&config),
+            r#"{"phase":"off","manual":"off","manual_until":null}"#,
+        )
+        .unwrap();
+        assert!(!State::load(&config).lit);
+    }
+
+    #[test]
+    fn a_saved_switch_position_survives_a_reload() {
+        let config = scratch("round-trip");
         let mut state = State::default();
-        state.set_manual("off", Some(Local::now() + offset));
-        state
-    }
-
-    #[test]
-    fn a_manual_choice_holds_until_its_deadline() {
-        assert_eq!(held(Duration::minutes(30)).active_manual(), Some("off"));
-        assert_eq!(held(Duration::minutes(-1)).active_manual(), None);
-    }
-
-    #[test]
-    fn a_manual_choice_without_a_deadline_holds_forever() {
-        let mut state = State::default();
-        state.set_manual("on", None);
-        assert_eq!(state.active_manual(), Some("on"));
-    }
-
-    #[test]
-    fn clearing_the_override_hands_control_back() {
-        let mut state = held(Duration::hours(2));
-        state.clear_manual();
-        assert_eq!(state.active_manual(), None);
-        assert!(state.manual.is_none());
-    }
-
-    #[test]
-    fn an_unrecognised_phase_is_ignored() {
-        let mut state = held(Duration::hours(2));
-        state.manual = Some("banana".to_string());
-        assert_eq!(state.active_manual(), None);
+        state.record(false, "manual", &[]);
+        state.save(&config).unwrap();
+        let loaded = State::load(&config);
+        assert!(!loaded.lit);
+        assert_eq!(loaded.last_action.as_deref(), Some("manual"));
     }
 }

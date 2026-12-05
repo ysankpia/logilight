@@ -360,11 +360,12 @@ pub async fn release_lighting(route: &DeviceRoute) -> Result<bool> {
 
 /// Record applied colours as the ones to restore after the next lights-out.
 ///
-/// Only non-black writes qualify: remembering `000000` would restore a dark
-/// mouse at dawn.
+/// Only real colours qualify: `released` means the firmware took the LEDs
+/// back, and `000000` would restore a dark mouse when the lights come on.
 pub fn remember_colors(state: &mut State, applied: &[AppliedDevice]) {
+    let black = format_hex_color(OFF_COLOR);
     for entry in applied {
-        if entry.color != format_hex_color(OFF_COLOR) {
+        if entry.color != black && entry.color != RELEASED {
             state
                 .captured
                 .insert(entry.route.clone(), entry.color.clone());
@@ -372,18 +373,18 @@ pub fn remember_colors(state: &mut State, applied: &[AppliedDevice]) {
     }
 }
 
-/// Apply one phase now and remember any colour it revealed.
+/// Apply the switch position now and remember any colour it revealed.
 ///
-/// Shared by the control channel and the CLI so `auto` means the same thing
-/// whichever way it was asked for.
-pub async fn apply_phase(
+/// Shared by the control channel and the daemon so both take the same path.
+pub async fn apply_lit(
     config: &Config,
     state: &mut State,
-    phase: crate::schedule::Phase,
+    lit: bool,
 ) -> Result<Vec<AppliedDevice>> {
-    let applied = match phase {
-        crate::schedule::Phase::Off => apply_off(config, state).await?,
-        crate::schedule::Phase::On => apply_on_color(config, state).await?,
+    let applied = if lit {
+        apply_on_color(config, state).await?
+    } else {
+        apply_off(config, state).await?
     };
     remember_colors(state, &applied);
     Ok(applied)
@@ -395,31 +396,9 @@ pub async fn print_status(config: &Config, config_path: &std::path::Path) -> Res
     println!("config:  {}", config_path.display());
     println!("state:   {}", state_path(config_path).display());
     println!("time:    {}", now_local().format("%Y-%m-%d %H:%M:%S %Z"));
-    let phase = crate::schedule::phase_at(&config.schedule, now_local());
     println!(
-        "schedule: {} (off {} → on {}, now {})",
-        if config.schedule.enabled {
-            "enabled"
-        } else {
-            "disabled"
-        },
-        config.schedule.off,
-        config.schedule.on,
-        match phase {
-            crate::schedule::Phase::Off => "off",
-            crate::schedule::Phase::On => "on",
-        }
-    );
-    if let Some(boundary) = crate::schedule::next_boundary(&config.schedule, now_local()) {
-        println!(
-            "next change: {} (in {})",
-            boundary.format("%Y-%m-%d %H:%M"),
-            crate::util::human_duration((boundary - now_local()).to_std().unwrap_or_default())
-        );
-    }
-    println!(
-        "last applied: {} ({}){}",
-        state.phase,
+        "lights:  {} — last set {}{}",
+        if state.lit { "on" } else { "off" },
         state.updated_at.as_deref().unwrap_or("never"),
         state
             .last_action
